@@ -26,6 +26,7 @@ Copy `.env.example` to `.env.local` and set:
 
 - `PLAT_N8N_WEBHOOK_URL` — full n8n webhook URL (`/webhook/plat-website`). The route posts `{ session_id, message }` and reads the JSON `reply` field. Phone and email sent by the browser are ignored.
 - `PLAT_N8N_WEBHOOK_SECRET` — optional. When set, it is sent as the `X-Plat-Webhook-Secret` header. Match that header in the n8n Webhook node's Header Auth.
+- `PLAT_UPSTASH_REDIS_REST_URL` and `PLAT_UPSTASH_REDIS_REST_TOKEN` — optional, but set both in production. They share the chat rate limit across server instances. `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` work as aliases. Without Redis, each process has its own cap.
 
 If the URL is missing, or the webhook errors or times out, visitors see a fallback message and a link to book a 15-minute call. Add the same variables in the Vercel project before deploying.
 

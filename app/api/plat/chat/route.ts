@@ -1,3 +1,4 @@
+import { acquireChatSlot, releaseChatSlot } from "@/lib/plat-limit";
 import {
   PLAT_MESSAGE_MAX,
   PLAT_OPTED_OUT_MESSAGE,
@@ -17,13 +18,6 @@ const WEBHOOK_TIMEOUT_MS = 45_000;
 const MAX_RESPONSE_CHARS = 100_000;
 const SECRET_HEADER = "X-Plat-Webhook-Secret";
 
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX = 20;
-const MAX_BUCKETS = 500;
-const MAX_IN_FLIGHT = 2;
-const buckets = new Map<string, { count: number; reset: number }>();
-const inFlight = new Map<string, number>();
-
 function json(body: PlatProxyResponse | { error: string }, status = 200) {
   return Response.json(body, {
     status,
@@ -38,40 +32,6 @@ function fallbackBody(sessionId: string): PlatProxyResponse {
     fallback: true,
     opted_out: false,
   };
-}
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  for (const [key, bucket] of buckets) {
-    if (now > bucket.reset) buckets.delete(key);
-  }
-
-  let key = ip;
-  if (!buckets.has(key) && buckets.size >= MAX_BUCKETS) {
-    key = "overflow";
-  }
-
-  const current = buckets.get(key);
-  if (!current || now > current.reset) {
-    buckets.set(key, { count: 1, reset: now + RATE_WINDOW_MS });
-    return false;
-  }
-
-  current.count += 1;
-  return current.count > RATE_MAX;
-}
-
-function acquireInFlight(ip: string): boolean {
-  const current = inFlight.get(ip) ?? 0;
-  if (current >= MAX_IN_FLIGHT) return false;
-  inFlight.set(ip, current + 1);
-  return true;
-}
-
-function releaseInFlight(ip: string) {
-  const current = inFlight.get(ip) ?? 0;
-  if (current <= 1) inFlight.delete(ip);
-  else inFlight.set(ip, current - 1);
 }
 
 function optionalField(value: unknown, max: number): string {
@@ -111,11 +71,6 @@ export async function POST(request: Request) {
     return json({ error: "A valid session_id is required." }, 400);
   }
 
-  const clientKey = trustedClientKey(request.headers, detectClientPlatform());
-  if (isRateLimited(clientKey)) {
-    return json(fallbackBody(sessionId));
-  }
-
   const webhookUrl = process.env.PLAT_N8N_WEBHOOK_URL?.trim();
   if (!webhookUrl) {
     return json(fallbackBody(sessionId));
@@ -137,7 +92,9 @@ export async function POST(request: Request) {
     message,
   };
 
-  if (!acquireInFlight(clientKey)) {
+  const clientKey = trustedClientKey(request.headers, detectClientPlatform());
+  const slot = await acquireChatSlot(clientKey);
+  if (slot === "denied") {
     return json(fallbackBody(sessionId));
   }
 
@@ -201,6 +158,6 @@ export async function POST(request: Request) {
   } catch {
     return json(fallbackBody(sessionId));
   } finally {
-    releaseInFlight(clientKey);
+    await releaseChatSlot(clientKey, slot);
   }
 }
