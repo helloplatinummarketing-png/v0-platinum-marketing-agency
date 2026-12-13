@@ -18,6 +18,17 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Plat chat widget
+
+Plat, Platinum's AI assistant, is mounted on every page. The browser posts to `POST /api/plat/chat`, which proxies the n8n Website Bot so the webhook URL is never shipped to the client.
+
+Copy `.env.example` to `.env.local` and set:
+
+- `PLAT_N8N_WEBHOOK_URL` — full n8n webhook URL (`/webhook/plat-website`). The route posts `{ session_id, message, phone?, email? }` and reads the JSON `reply` field.
+- `PLAT_N8N_WEBHOOK_SECRET` — optional. When set, it is sent as the `X-Plat-Webhook-Secret` header. Match that header in the n8n Webhook node's Header Auth.
+
+If the URL is missing, or the webhook errors or times out, visitors see a fallback message and a link to book a 15-minute call. Add the same variables in the Vercel project before deploying.
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
 ## Learn More

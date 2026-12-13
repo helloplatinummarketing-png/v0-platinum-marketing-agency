@@ -27,7 +27,7 @@ export default function FloatingCTA() {
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 80, opacity: 0 }}
           transition={{ type: "spring", stiffness: 260, damping: 22 }}
-          className="fixed bottom-6 right-6 z-50 animate-glow-pulse"
+          className="fixed bottom-[5.5rem] right-5 z-50 animate-glow-pulse"
           style={{
             background: "#d4af37",
             padding: "14px 24px",
