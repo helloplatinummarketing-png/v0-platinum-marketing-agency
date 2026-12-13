@@ -1,0 +1,5 @@
+# Netlify's Next.js runtime cannot resolve Turbopack's Google font loader
+# (`@vercel/turbopack-next/internal/font/google/font`). Webpack builds the
+# same fonts. Vercel keeps the default Turbopack build from package.json.
+[build]
+  command = "npx next build --webpack"
