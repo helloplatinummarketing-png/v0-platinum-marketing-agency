@@ -1,8 +1,108 @@
 /**
  * Shared copy and payload helpers for Plat, Platinum's website assistant.
- * The n8n Website Bot expects POST JSON `{ session_id, message, phone?, email? }`
+ * The n8n Website Bot accepts POST JSON `{ session_id, message, phone?, email? }`
  * and returns JSON `{ reply, session_id? }` or `{ reply, opted_out: true }`.
+ * The public site proxy sends only `session_id` and `message`.
  */
+
+export type ClientPlatform = "vercel" | "netlify" | "unknown";
+
+export function detectClientPlatform(
+  env: Record<string, string | undefined> = process.env,
+): ClientPlatform {
+  if (env.VERCEL === "1") return "vercel";
+  if (env.NETLIFY === "true") return "netlify";
+  return "unknown";
+}
+
+function isIpv4(value: string): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith("0")) return false;
+    const octet = Number(part);
+    return octet <= 255;
+  });
+}
+
+function isIpv6(value: string): boolean {
+  if (value.length < 2 || value.length > 45) return false;
+  if (!/^[0-9a-f:]+$/i.test(value) || !value.includes(":")) return false;
+  if (value.includes(":::")) return false;
+  const halves = value.split("::");
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap((half) => (half ? half.split(":") : []));
+  if (groups.length === 0 || groups.length > 8) return false;
+  return groups.every((group) => group.length >= 1 && group.length <= 4);
+}
+
+function isIp(value: string): boolean {
+  return isIpv4(value) || isIpv6(value);
+}
+
+function validIp(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  return isIp(value) ? value : null;
+}
+
+function firstValidIp(header: string | null): string | null {
+  if (!header) return null;
+  for (const part of header.split(",")) {
+    const ip = validIp(part);
+    if (ip) return ip;
+  }
+  return null;
+}
+
+function lastValidIp(header: string | null): string | null {
+  if (!header) return null;
+  const parts = header.split(",");
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const ip = validIp(parts[index]);
+    if (ip) return ip;
+  }
+  return null;
+}
+
+function singleValidIp(header: string | null): string | null {
+  if (!header || header.includes(",")) return null;
+  return validIp(header);
+}
+
+/**
+ * Rate-limit key from the platform's view of the client.
+ * The first `X-Forwarded-For` hop is caller-controlled, so it is never used.
+ * On Vercel, `x-vercel-forwarded-for` / `x-real-ip` are set by the platform,
+ * and the last `X-Forwarded-For` hop is the address Vercel appended.
+ * On Netlify, `x-nf-client-connection-ip` is the address Netlify observed.
+ * Anywhere else, every caller shares one bucket so a spoofed header cannot
+ * mint a fresh limit.
+ */
+export function trustedClientKey(
+  headers: Headers,
+  platform: ClientPlatform,
+): string {
+  if (platform === "vercel") {
+    return (
+      firstValidIp(headers.get("x-vercel-forwarded-for")) ??
+      singleValidIp(headers.get("x-real-ip")) ??
+      lastValidIp(headers.get("x-forwarded-for")) ??
+      "shared"
+    );
+  }
+
+  if (platform === "netlify") {
+    return (
+      singleValidIp(headers.get("x-nf-client-connection-ip")) ??
+      lastValidIp(headers.get("x-forwarded-for")) ??
+      "shared"
+    );
+  }
+
+  return "shared";
+}
 
 export const PLAT_NAME = "Plat";
 

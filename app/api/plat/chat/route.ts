@@ -2,8 +2,10 @@ import {
   PLAT_MESSAGE_MAX,
   PLAT_OPTED_OUT_MESSAGE,
   SESSION_ID_RE,
+  detectClientPlatform,
   extractWebhookReply,
   fallbackReply,
+  trustedClientKey,
   type PlatProxyResponse,
 } from "@/lib/plat";
 
@@ -17,7 +19,10 @@ const SECRET_HEADER = "X-Plat-Webhook-Secret";
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 20;
+const MAX_BUCKETS = 500;
+const MAX_IN_FLIGHT = 2;
 const buckets = new Map<string, { count: number; reset: number }>();
+const inFlight = new Map<string, number>();
 
 function json(body: PlatProxyResponse | { error: string }, status = 200) {
   return Response.json(body, {
@@ -35,31 +40,38 @@ function fallbackBody(sessionId: string): PlatProxyResponse {
   };
 }
 
-function clientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first.slice(0, 80);
-  }
-  return request.headers.get("x-real-ip")?.trim().slice(0, 80) || "unknown";
-}
-
 function isRateLimited(ip: string): boolean {
   const now = Date.now();
-  if (buckets.size > 500) {
-    for (const [key, bucket] of buckets) {
-      if (now > bucket.reset) buckets.delete(key);
-    }
+  for (const [key, bucket] of buckets) {
+    if (now > bucket.reset) buckets.delete(key);
   }
 
-  const current = buckets.get(ip);
+  let key = ip;
+  if (!buckets.has(key) && buckets.size >= MAX_BUCKETS) {
+    key = "overflow";
+  }
+
+  const current = buckets.get(key);
   if (!current || now > current.reset) {
-    buckets.set(ip, { count: 1, reset: now + RATE_WINDOW_MS });
+    buckets.set(key, { count: 1, reset: now + RATE_WINDOW_MS });
     return false;
   }
 
   current.count += 1;
   return current.count > RATE_MAX;
+}
+
+function acquireInFlight(ip: string): boolean {
+  const current = inFlight.get(ip) ?? 0;
+  if (current >= MAX_IN_FLIGHT) return false;
+  inFlight.set(ip, current + 1);
+  return true;
+}
+
+function releaseInFlight(ip: string) {
+  const current = inFlight.get(ip) ?? 0;
+  if (current <= 1) inFlight.delete(ip);
+  else inFlight.set(ip, current - 1);
 }
 
 function optionalField(value: unknown, max: number): string {
@@ -69,7 +81,8 @@ function optionalField(value: unknown, max: number): string {
 
 /**
  * Proxies the website widget to the n8n "Plat - Website Bot" webhook.
- * Request: `{ session_id, message, phone?, email? }`
+ * Public request: `{ session_id, message }`. Phone and email on the body are
+ * ignored so a caller cannot write lead fields the visitor did not type.
  * Success body: `{ reply, session_id?, opted_out? }`
  * Missing config, HTTP errors, timeouts, and unreadable bodies return the
  * visitor-facing fallback (with the Calendly link) instead of an error state.
@@ -88,12 +101,7 @@ export async function POST(request: Request) {
       : {};
 
   const message = optionalField(body.message, PLAT_MESSAGE_MAX);
-  const sessionId = optionalField(
-    body.session_id ?? body.sessionId,
-    128,
-  );
-  const phone = optionalField(body.phone, 40);
-  const email = optionalField(body.email, 200);
+  const sessionId = optionalField(body.session_id ?? body.sessionId, 128);
 
   if (!message) {
     return json({ error: "Message is required." }, 400);
@@ -103,7 +111,8 @@ export async function POST(request: Request) {
     return json({ error: "A valid session_id is required." }, 400);
   }
 
-  if (isRateLimited(clientIp(request))) {
+  const clientKey = trustedClientKey(request.headers, detectClientPlatform());
+  if (isRateLimited(clientKey)) {
     return json(fallbackBody(sessionId));
   }
 
@@ -123,12 +132,14 @@ export async function POST(request: Request) {
     return json(fallbackBody(sessionId));
   }
 
-  const outbound: Record<string, string> = {
+  const outbound = {
     session_id: sessionId,
     message,
   };
-  if (phone) outbound.phone = phone;
-  if (email) outbound.email = email;
+
+  if (!acquireInFlight(clientKey)) {
+    return json(fallbackBody(sessionId));
+  }
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -189,5 +200,7 @@ export async function POST(request: Request) {
     });
   } catch {
     return json(fallbackBody(sessionId));
+  } finally {
+    releaseInFlight(clientKey);
   }
 }
