@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Cormorant_Garamond, DM_Sans, DM_Mono } from "next/font/google";
+import PlatChat from "@/components/plat-chat";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
@@ -79,6 +80,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col antialiased bg-[#020617] text-[#f8fafc] overflow-x-hidden">
         {children}
+        <PlatChat />
       </body>
     </html>
   );
