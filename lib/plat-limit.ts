@@ -127,8 +127,43 @@ function numericResult(data: unknown[] | null, index: number): number | null {
   const row = data[index];
   if (!row || typeof row !== "object" || !("result" in row)) return null;
   const result = (row as { result?: unknown }).result;
-  return typeof result === "number" ? result : null;
+  if (typeof result === "number" && Number.isFinite(result)) return result;
+  if (typeof result === "string" && /^-?\d+$/.test(result)) return Number(result);
+  return null;
 }
+
+const ACQUIRE_FLIGHT_SCRIPT = `
+local clientMax = tonumber(ARGV[1])
+local globalMax = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+local client = tonumber(redis.call('GET', KEYS[1]) or '0')
+local global = tonumber(redis.call('GET', KEYS[2]) or '0')
+if client >= clientMax or global >= globalMax then
+  return 0
+end
+redis.call('INCR', KEYS[1])
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[1], ttl)
+redis.call('EXPIRE', KEYS[2], ttl)
+return 1
+`;
+
+const RELEASE_FLIGHT_SCRIPT = `
+local function release(key)
+  local current = tonumber(redis.call('GET', key) or '0')
+  if current <= 0 then
+    return 0
+  end
+  local updated = redis.call('DECR', key)
+  if updated <= 0 then
+    redis.call('DEL', key)
+  end
+  return updated
+end
+release(KEYS[1])
+release(KEYS[2])
+return 1
+`;
 
 async function acquireShared(
   origin: string,
@@ -150,25 +185,21 @@ async function acquireShared(
   if (clientCount === null || globalCount === null) return null;
   if (clientCount > PER_CLIENT_MAX || globalCount > GLOBAL_MAX) return false;
 
-  const clientFlight = `plat:fly:${key}`;
-  const globalFlight = "plat:fly:all";
-  const flying = await redisPipeline(origin, token, [
-    ["INCR", clientFlight],
-    ["EXPIRE", clientFlight, String(IN_FLIGHT_TTL_SEC)],
-    ["INCR", globalFlight],
-    ["EXPIRE", globalFlight, String(IN_FLIGHT_TTL_SEC)],
+  const reserved = await redisPipeline(origin, token, [
+    [
+      "EVAL",
+      ACQUIRE_FLIGHT_SCRIPT,
+      "2",
+      `plat:fly:${key}`,
+      "plat:fly:all",
+      String(PER_CLIENT_IN_FLIGHT),
+      String(GLOBAL_IN_FLIGHT),
+      String(IN_FLIGHT_TTL_SEC),
+    ],
   ]);
-  const clientOpen = numericResult(flying, 0);
-  const globalOpen = numericResult(flying, 2);
-  if (clientOpen === null || globalOpen === null) return null;
-  if (clientOpen > PER_CLIENT_IN_FLIGHT || globalOpen > GLOBAL_IN_FLIGHT) {
-    await redisPipeline(origin, token, [
-      ["DECR", clientFlight],
-      ["DECR", globalFlight],
-    ]);
-    return false;
-  }
-  return true;
+  const kept = numericResult(reserved, 0);
+  if (kept === null) return null;
+  return kept === 1;
 }
 
 async function releaseShared(
@@ -177,16 +208,15 @@ async function releaseShared(
   clientKey: string,
 ): Promise<void> {
   const key = keyPart(clientKey);
-  const clientFlight = `plat:fly:${key}`;
-  const globalFlight = "plat:fly:all";
-  const data = await redisPipeline(origin, token, [
-    ["DECR", clientFlight],
-    ["DECR", globalFlight],
+  await redisPipeline(origin, token, [
+    [
+      "EVAL",
+      RELEASE_FLIGHT_SCRIPT,
+      "2",
+      `plat:fly:${key}`,
+      "plat:fly:all",
+    ],
   ]);
-  const cleanup: string[][] = [];
-  if ((numericResult(data, 0) ?? 0) <= 0) cleanup.push(["DEL", clientFlight]);
-  if ((numericResult(data, 1) ?? 0) <= 0) cleanup.push(["DEL", globalFlight]);
-  if (cleanup.length > 0) await redisPipeline(origin, token, cleanup);
 }
 
 /** Reserves a webhook call. Release the same slot in a finally block. */
