@@ -107,7 +107,7 @@ export default function PlatChat() {
   const panelRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const requestGen = useRef(0);
   const returnFocus = useRef(false);
 
@@ -132,7 +132,9 @@ export default function PlatChat() {
 
   useEffect(() => {
     if (!open) return;
-    endRef.current?.scrollIntoView({ block: "end" });
+    const transcript = transcriptRef.current;
+    if (!transcript) return;
+    transcript.scrollTop = transcript.scrollHeight;
   }, [open, messages, sending]);
 
   useEffect(() => {
@@ -238,15 +240,15 @@ export default function PlatChat() {
 
   async function sendMessage() {
     const text = cleanOutgoingMessage(draft);
-    const sessionId = getPlatChatSnapshot().sessionId;
+    const current = getPlatChatSnapshot();
+    const sessionId = current.sessionId;
     if (!text || sending || !sessionId) return;
 
     const gen = ++requestGen.current;
+    const userMessage = createPlatMessage("user", text);
     commitPlatChat({
-      messages: [
-        ...getPlatChatSnapshot().messages,
-        createPlatMessage("user", text),
-      ],
+      sessionId,
+      messages: [...current.messages, userMessage],
     });
     setDraft("");
     setSending(true);
@@ -278,11 +280,18 @@ export default function PlatChat() {
 
     if (gen !== requestGen.current) return;
 
+    const latest = getPlatChatSnapshot();
+    const stillThisChat =
+      latest.sessionId === sessionId &&
+      latest.messages.some((message) => message.id === userMessage.id);
+    if (!stillThisChat) {
+      setSending(false);
+      return;
+    }
+
     commitPlatChat({
-      messages: [
-        ...getPlatChatSnapshot().messages,
-        createPlatMessage("assistant", reply),
-      ],
+      sessionId,
+      messages: [...latest.messages, createPlatMessage("assistant", reply)],
     });
     setSending(false);
   }
@@ -401,6 +410,7 @@ export default function PlatChat() {
             ) : null}
 
             <div
+              ref={transcriptRef}
               className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-4"
               role="log"
               aria-live="polite"
@@ -411,7 +421,6 @@ export default function PlatChat() {
                 <MessageBubble key={message.id} message={message} />
               ))}
               {sending ? <TypingIndicator reduce={Boolean(reduce)} /> : null}
-              <div ref={endRef} />
             </div>
 
             <form
